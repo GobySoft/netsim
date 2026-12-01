@@ -19,7 +19,7 @@ set(PROJECT_SOVERSION "1")
 find_package(ProtobufLocal REQUIRED)
 include_directories(${PROTOBUF_INCLUDE_DIRS})
 
-find_package(DCCL REQUIRED)
+find_package(DCCL 5 REQUIRED)
 get_target_property(DCCL_INCLUDE_DIR dccl INTERFACE_INCLUDE_DIRECTORIES)
 
 message("Using DCCL in ${DCCL_INCLUDE_DIR}")
@@ -104,7 +104,7 @@ macro(project_install_lib target_lib)
 
   set_target_properties(${target_lib} PROPERTIES VERSION "${PROJECT_VERSION}" SOVERSION "${PROJECT_SOVERSION}")
   
-  install(TARGETS ${target_lib} EXPORT netsim-config
+  install(TARGETS ${target_lib} EXPORT netsim-targets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}) 
   list(APPEND PROJECT_LIBRARY_LIST ${target_lib})
@@ -138,7 +138,9 @@ endforeach()
 
 
 # configuration export - installed version
-install(EXPORT netsim-config DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/netsim)
+install(EXPORT netsim-targets DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/netsim)
+configure_file(${CMAKE_SOURCE_DIR}/cmake_modules/netsim-config.cmake.in ${CMAKE_BINARY_DIR}/netsim-config.cmake @ONLY)
+install(FILES ${CMAKE_BINARY_DIR}/netsim-config.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/netsim)
 # configuration export - local build version
-export(TARGETS ${PROJECT_LIBRARY_LIST} FILE ${CMAKE_BINARY_DIR}/netsim-config.cmake)
+export(TARGETS ${PROJECT_LIBRARY_LIST} FILE ${CMAKE_BINARY_DIR}/netsim-targets.cmake)
  
