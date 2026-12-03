@@ -1,6 +1,6 @@
 ---
 name: release
-description: Prepare a NETSIM release up to the point of tagging - check CI and ABI, bump the version in CMakeLists.txt, commit "Release X.Y.Z", draft the GitHub release notes and the openocean-build debian/changelog PR (dropping packaging workarounds the release fixes). The maintainer signs and pushes the tag. Use when asked to make, cut or prepare a NETSIM release.
+description: Prepare a NETSIM release - check CI, ABI and that the Goby3/DCCL it needs are released, bump the version in CMakeLists.txt, commit "Release X.Y.Z", draft the GitHub release notes and the openocean-build debian/changelog PR (dropping packaging workarounds the release fixes), then follow the packages.gobysoft.org and openocean-build releases. The maintainer signs and pushes the tag. Use when asked to make, cut or prepare a NETSIM release.
 argument-hint: "[version, e.g. 1.4.0]"
 ---
 
@@ -56,14 +56,49 @@ commands.
    say so if they aren't.
 3. For a patch release: `scripts/abi_check.sh` (needs `abidiff`) must exit 0. CircleCI's
    `amd64-resolute-abi-check` also runs on the tag, and `release-upload` won't run without it.
-4. openocean-build continuous: netsim's latest snapshot build (polled every 6 hours) should have
-   passed: `gh api "repos/openocean-software/openocean-build/actions/workflows/continuous.yml/runs?per_page=5" --jq '.workflow_runs[] | "\(.conclusion) \(.head_sha[:7]) \(.html_url)"'`
-   and check netsim's jobs in the latest completed run. A failure there will also fail the release
-   build.
-5. Dependencies: the release builds against openocean-build's **release** channel. If this release
-   needs a newer Goby3 or DCCL than the one released there, that must be released first, and in a
-   separate openocean-build PR (`ci/project-config release-conflicts` refuses releasing a project
-   with one it build-depends on).
+   On a tag the script skips a release tag on HEAD itself (#23) and the step has a 60-minute
+   `no_output_timeout`: keep both. Without them a tag compares against itself, builds silently
+   for over 10 minutes and times out, which is what held back goby3 3.8.0's upload.
+4. openocean-build continuous: netsim's snapshot builds run only when the head changes, so most
+   runs have no netsim jobs. Find the latest run that does:
+
+   ```bash
+   R=openocean-software/openocean-build
+   for id in $(gh api "repos/$R/actions/workflows/continuous.yml/runs?per_page=100" \
+       --jq '.workflow_runs[] | select(.conclusion=="success" or .conclusion=="failure") | .id'); do
+     out=$(gh api "repos/$R/actions/runs/$id/jobs?per_page=100" --jq '.jobs[] | select(.name|startswith("netsim")) | "\(.conclusion) \(.name)"')
+     [ -n "$out" ] && { echo "run $id"; echo "$out"; break; }
+   done
+   ```
+
+   A failure is often a `debian/patches/` patch that no longer applies because upstream fixed
+   what it patched (`dpkg-source: error: ... patch ... subprocess failed` in the build log). The
+   release PR removes such patches (7.3), but if snapshots should build before the release, fix
+   the patch so it applies to both the last release and `master` in its own PR, and stack the
+   release PR on it (7.4).
+5. Dependencies: a tag build uses only the **release** repositories, never continuous, so any
+   newer Goby3 or DCCL this release needs must already be released in both:
+   - **packages.gobysoft.org** (CircleCI tag build): a mini-dinstall tree, one directory per
+     distribution, so check the listings:
+
+     ```bash
+     for d in resolute noble jammy bookworm; do
+       echo "$d: $(curl -sS https://packages.gobysoft.org/ubuntu/release/$d/ | grep -o 'libgoby3-dev_[^"]*_amd64.deb' | sort -uV | tail -1)"
+     done
+     ```
+
+     If a tagged dependency is missing, its tag pipeline's `release-upload` probably didn't run:
+     check that project's CircleCI runs (e.g. `gh/GobySoft/goby3`) for the tag. Don't tag netsim
+     until it's there; the netsim tag pipeline would build against the old version.
+   - **openocean-build release channel**: the dependency's `release.yml` run must have finished
+     (its last job is `Publish <project> <version> to release`). apt.oceansoft.org may be blocked
+     from a cloud session; that job's log (`... has been successfully published`) is the evidence
+     instead. It must be released in a separate openocean-build PR
+     (`ci/project-config release-conflicts` refuses releasing a project with one it build-depends
+     on).
+
+   If the user asks to wait for a dependency, check back on a schedule (e.g. `send_later` every
+   30–60 minutes) rather than polling, and stop after a few hours with a report.
 
 Stop and report if anything fails.
 
@@ -97,11 +132,14 @@ user prefers that:
   `## ABI and SOVERSION`, `## Bugs`, `## Build`, `## Packaging`, `## Documentation`: what changed
   for users, one short paragraph each. Call out ABI/SOVERSION changes (new `libnetsimX.Y`
   package name) and anything needing action from users or downstream CMake projects.
-- Then `## What's Changed`: one line per merged PR since the last tag,
+- `## Packaging`: the Goby3 and DCCL versions the release is built against (from step 2.5).
+- Then `## What's Changed`: one line per PR merged between the last tag and the commit being
+  tagged (`git log <last>..<release commit>`),
   `* <title> by @<author> in https://github.com/GobySoft/netsim/pull/<n>`
   (PR numbers from the `Merge pull request #N` subjects; authors from
   `gh api repos/GobySoft/netsim/pulls/<n> --jq .user.login`). List direct commits to `master`
-  that weren't in a PR too.
+  that weren't in a PR too. A PR still open isn't in the release; if the commit to tag changes
+  (a PR merged first), redo this list.
 - Last line: `**Full Changelog**: https://github.com/GobySoft/netsim/compare/<last>...<tag>`
 
 Show the notes to the user.
@@ -124,6 +162,13 @@ Then wait for the user to say the tag is pushed. Verify with
 `gh api repos/GobySoft/netsim/git/ref/tags/X.Y.Z` and check it points at the release commit and
 is a signed annotated tag (`gh api repos/GobySoft/netsim/git/tags/<tag-object-sha> --jq .verification`).
 
+Then follow the tag's CircleCI pipeline (`gh/GobySoft/netsim`, tag `X.Y.Z`) to the end:
+`amd64-resolute-abi-check`, every `*-deb-build` and `release-upload` (around 30 minutes). On a
+failure, the CircleCI MCP's `get_run_failure_report` names the failed step. Once it passes, check
+that the packages are listed, e.g.
+`curl -sS https://packages.gobysoft.org/ubuntu/release/resolute/ | grep -o 'libnetsimMAJOR.MINOR_X.Y.Z[^"]*_amd64.deb'`
+for each of resolute, noble, jammy and bookworm.
+
 If it points anywhere else, stop at once: cancel the tag's CircleCI pipeline before
 `release-upload` uploads to packages.gobysoft.org (which won't take a second upload of the same
 version), and have the maintainer delete the tag (`git push origin :refs/tags/X.Y.Z`) and re-sign
@@ -138,7 +183,8 @@ gh api repos/GobySoft/netsim/releases -f tag_name=X.Y.Z -f name="Release X.Y.Z" 
   -F draft=true -F body=@<notes file>
 ```
 
-Give the user the draft's `html_url`; they review and publish it.
+Give the user the draft's `html_url`; they review and publish it. Once they say it's published,
+check with `gh api repos/GobySoft/netsim/releases/tags/X.Y.Z --jq '"\(.draft) \(.html_url)"'`.
 
 A cloud session can't create or edit releases (the GitHub proxy returns 403). There, send the
 notes file to the user to paste into "Draft a new release".
@@ -183,12 +229,13 @@ whether the new tag fixes it (the upstream issue/PR is usually named in the patc
 changelog, or a comment), and remove it in the same PR, with a changelog line per removal:
 
 - `debian/patches/*` and `debian/patches/series` (delete `debian/patches/` if it becomes empty).
-  As of 1.4.0: `drop-b64-link` (GobySoft/netsim#16) and `protobuf-literal-source-dir-prefix`
-  (GobySoft/netsim#17).
+  1.4.0 removed `drop-b64-link` (GobySoft/netsim#16) and `protobuf-literal-source-dir-prefix`
+  (GobySoft/netsim#17), and with them `debian/patches/`.
 - `debian/rules` overrides, e.g. skipped tests.
-- `project.yaml` `install_test` workarounds, e.g. the consumer test finding Goby3 and Boost itself
-  because `netsim-config.cmake` didn't (fixed by GobySoft/netsim#16): reduce it to
-  `find_package(netsim REQUIRED)` and check it still links.
+- `project.yaml` `install_test` workarounds. 1.4.0 dropped the consumer test's own
+  `find_package(Boost ...)`, since `netsim-config.cmake` now finds Boost.Serialization
+  (GobySoft/netsim#16). It still finds Goby3 first: `netsim-config.cmake` doesn't, and the
+  exported targets link it. The PR's install test shows whether the consumer still links.
 
 Patches whose fix isn't in this release stay; check they still apply to the tag
 (`quilt push -a` in an unpacked tag with `debian/` copied in, if quilt is available).
@@ -199,20 +246,43 @@ Patches whose fix isn't in this release stay; check they still apply to the tag
    `ci/project-config netsim channel` gives `release`.
 2. Push to a branch named `netsim-X.Y.Z` (attach the repository with push access first if needed)
    and open a PR titled `Release netsim X.Y.Z`, as a draft if the tag isn't pushed yet. Its checks
-   build and install-test the tag on Ubuntu 26.04 once the tag exists.
+   build and install-test the tag on Ubuntu 26.04, so they fail until the tag exists; they run
+   again on the next push to the branch (a rebase, or GitHub's own update after a base PR merges).
+3. If another openocean-build PR for netsim must merge first (e.g. a patch fix for the snapshots,
+   see 2.4), stack this PR on it: rebase `netsim-X.Y.Z` onto that branch (a patch the other PR
+   edits and this one deletes conflicts; keep the deletion), force-push, and set this PR's base to
+   that branch (`gh api -X PATCH repos/openocean-software/openocean-build/pulls/<n> -f base=<branch>`).
+   Say in the description that the base PR must merge **with a merge commit, not a squash**: after
+   a squash, `main` holds its own copy of the edit to the patch this PR deletes, and this PR then
+   conflicts. GitHub retargets this PR to `main` when the base branch is deleted on merge.
+4. Mark it ready (`gh api -X POST repos/openocean-software/openocean-build/pulls/<n>/ccr/ready_for_review`)
+   only when the tag is pushed, its checks have passed on the tag, and the dependencies' openocean
+   releases have finished (2.5). Update the description to match: drop "don't merge until the tag"
+   and stacking notes once they no longer apply.
 
 Remind the user that after merging they must approve the waiting `release` environment job in
 openocean-build's Actions, and that CircleCI's `release-upload` publishes to packages.gobysoft.org
 from the tag.
 
+## 8. Follow the openocean-build release
+
+After the PR merges, find its run
+(`gh api "repos/openocean-software/openocean-build/actions/workflows/release.yml/runs?per_page=3"`,
+titled after the merge commit) and follow it: every `netsim (release) / Build`, the `Install test`
+and `Publish netsim X.Y.Z-1 to release`. `.../actions/runs/<id>/pending_deployments` shows whether
+it's waiting for approval. If apt.oceansoft.org isn't reachable from the session, the publish job's
+log is the evidence: `libnetsimMAJOR.MINOR_X.Y.Z-1_<arch> added` and `Local repo <distro> has been
+successfully published` for each distribution.
+
 ## Checklist to report at the end
 
 - [ ] Open PRs reviewed
 - [ ] CircleCI green, ABI check passed (patch releases), openocean-build continuous green
-- [ ] Goby3/DCCL versions needed are in openocean-build's release channel
+- [ ] Goby3/DCCL versions needed are on packages.gobysoft.org and in openocean-build's release channel
 - [ ] Version bumped in `CMakeLists.txt`, `Release X.Y.Z` committed
 - [ ] netsim-debian package name matches the SONAME (minor releases)
 - [ ] Tag signed and pushed (maintainer)
 - [ ] GitHub release drafted → published (maintainer)
-- [ ] CircleCI `release-upload` succeeded
+- [ ] CircleCI `release-upload` succeeded, packages listed on packages.gobysoft.org
 - [ ] openocean-build PR (changelog + dropped workarounds) merged → `release` environment approved (maintainer)
+- [ ] openocean-build `Publish netsim X.Y.Z-1 to release` succeeded for every distribution
