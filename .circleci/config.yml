@@ -140,6 +140,13 @@ job-template-deb-amd64: &job-template-deb-amd64
           mv /root/netsim-debian ${CIRCLE_WORKING_DIRECTORY}/debian &&
           cp /root/src/changelog ${CIRCLE_WORKING_DIRECTORY}/debian &&
           sed -i "s/DISTRORELEASEVERSION/${DISTRO_RELEASE_VERSION}/;s/DISTRORELEASECODENAME/${DISTRO_RELEASE_CODENAME}/" ${CIRCLE_WORKING_DIRECTORY}/debian/changelog &&
+          if [ -z "${CIRCLE_TAG}" ]; then
+            # netsim's ABI includes Goby's, so a continuous build against a new Goby SONAME needs a newer version than the last one
+            GOBY_ABI="$(dpkg-query -W -f='${Depends}' libgoby3-dev:${TARGET_ARCH} | grep -o 'libgoby3[.0-9]*' | head -n 1 | sed 's/^lib//')" &&
+            [ -n "${GOBY_ABI}" ] &&
+            sed -i "1s/\(-0~${DISTRO_RELEASE_VERSION}\.1\))/\1+${GOBY_ABI})/" ${CIRCLE_WORKING_DIRECTORY}/debian/changelog &&
+            head -n 1 ${CIRCLE_WORKING_DIRECTORY}/debian/changelog
+          fi &&
           sed -i 's/^\( *\)clang/#\1clang/' ${CIRCLE_WORKING_DIRECTORY}/debian/control &&
           sed -i 's/^\( *\)lld/#\1lld/' ${CIRCLE_WORKING_DIRECTORY}/debian/control
     - run: &run-patch-version
